@@ -1,0 +1,7 @@
+SouthWire_ENV/
+__pycache__/
+*.pyc
+.env
+.git
+*.ipynb
+.ipynb_checkpoints/

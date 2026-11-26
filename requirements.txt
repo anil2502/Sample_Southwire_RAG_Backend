@@ -1,0 +1,15 @@
+langchain
+langchain-core
+langchain-pinecone
+pinecone
+langchain-openai
+tabulate
+openai
+python-dotenv
+uvicorn
+fastapi
+langgraph-checkpoint-postgres
+psycopg[binary,pool]
+sqlalchemy
+langgraph
+
