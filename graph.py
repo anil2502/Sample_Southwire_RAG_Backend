@@ -12,8 +12,8 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from langchain_core.messages import BaseMessage, SystemMessage
 
 
-from psycopg_pool import ConnectionPool
-from langgraph.checkpoint.postgres import PostgresSaver
+from psycopg_pool import AsyncConnectionPool
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from langchain_core.tools import tool
 
@@ -39,7 +39,7 @@ llm_with_tools = Thinking_model.bind_tools(tools)
 class ChatState(TypedDict):
     messages : Annotated[list[BaseMessage], add_messages]
     
-def chat_node(state: ChatState):
+async def chat_node(state: ChatState):
     SYSTEM_PROMPT = """
 You are the Southwire Spec Assistant: friendly, clear help with Southwire building wire and cable spec sheets.
 
@@ -69,7 +69,7 @@ STYLE: Simple words; briefly explain technical terms. No filler. Correct gently.
     #Accessing Message Data
     messages = state['messages']
     
-    response = llm_with_tools.invoke([SystemMessage(content=SYSTEM_PROMPT)] + messages)
+    response = await llm_with_tools.ainvoke([SystemMessage(content=SYSTEM_PROMPT)] + messages)
     
     return {"messages": [response]}
 
@@ -88,15 +88,19 @@ graph.add_edge("tools", "chat_node")
 
 
 DB_URL = os.getenv("DATABASE_URL")
-pool = ConnectionPool(
+pool = AsyncConnectionPool(
     conninfo=DB_URL,
     max_size=10,
     kwargs={"autocommit": True, "prepare_threshold": 0},
-    check= ConnectionPool.check_connection
+    check=AsyncConnectionPool.check_connection,
+    open=False,   # an async pool can only open inside a running event loop (done in build_graph)
 )
 
-checkpointer = PostgresSaver(pool)
-checkpointer.setup()
 
-complied_graph = graph.compile(checkpointer=checkpointer)
+# Called once at app startup (main.py lifespan): open the pool, create checkpoint tables, compile the graph
+async def build_graph():
+    await pool.open()
+    checkpointer = AsyncPostgresSaver(pool)
+    await checkpointer.setup()
+    return graph.compile(checkpointer=checkpointer)
 

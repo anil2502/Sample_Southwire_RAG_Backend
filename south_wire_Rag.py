@@ -1,4 +1,5 @@
 import os, re
+import asyncio
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -78,7 +79,7 @@ def build_sources(retrieved_docs):
 
 
 @tool(response_format="content_and_artifact")
-def rag_tool(question: str):
+async def rag_tool(question: str):
     """
     This tool answers questions about Southwire building wire and cable spec sheets (SPEC 10000 to SPEC 10054),
     including THHN, XHHW-2, USE-2, NM-B (Romex), UF-B, SEU/SER and Mobile Home Feeder cables. It covers construction,
@@ -105,24 +106,34 @@ def rag_tool(question: str):
     
     speck_chunks = []
     
+    # NOTE: langchain-pinecone's native async (.ainvoke) closes its HTTP session after the first
+    # query and then fails with "Session is closed". So we run the normal (sync) search in a
+    # background thread with asyncio.to_thread: the event loop is still never blocked.
     if spec_ids:
-        # spec = m.group().upper().replace(" ", "")
-        for id in spec_ids:            
-            filtered = vectorStore.as_retriever(search_kwargs={"k": 8, "filter": {"spec_id": id}})            
-            docs = filtered.invoke(question)
+        # Search all requested specs at the same time (in parallel), not one after another
+        tasks = [
+            asyncio.to_thread(
+                vectorStore.as_retriever(
+                    search_kwargs={"k": 8, "filter": {"spec_id": spec_id}}
+                ).invoke,
+                question,
+            )
+            for spec_id in spec_ids
+        ]
+        results = await asyncio.gather(*tasks)
+        for docs in results:
             speck_chunks.extend(docs)
-            
+
         if not speck_chunks:
-            speck_chunks = retriever.invoke(question)
+            speck_chunks = await asyncio.to_thread(retriever.invoke, question)
     else:
-        speck_chunks = retriever.invoke(question)            
+        speck_chunks = await asyncio.to_thread(retriever.invoke, question)
     
     context = format_context(speck_chunks)
     sources = build_sources(speck_chunks)
 
     content = f"User query: {question}\n\n{context}"
 
-    # (content, artifact): the LLM sees only `content`; `sources` goes to ToolMessage.artifact
     return content, sources
     
 

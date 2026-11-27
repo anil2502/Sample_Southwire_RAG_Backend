@@ -1,10 +1,8 @@
 
 import os
-import asyncio
-import sys
-# from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-from sqlalchemy import create_engine, text
-from sqlalchemy.orm import declarative_base, Mapped, mapped_column, sessionmaker, Session
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+from sqlalchemy.orm import declarative_base, Mapped, mapped_column
 from sqlalchemy.types import Text
 from pydantic import BaseModel
 from sqlalchemy.dialects.postgresql import JSONB
@@ -51,68 +49,31 @@ class table_fields_validation(BaseModel):
    
     
 
-# ####### Handling Sessions ##############################
+# ####### Handling Sessions (Async) ##############################
 
-# *********** Below Non-Async Version code ******************
-engine = create_engine(
+# Async engine: psycopg 3 supports async, so the same "postgresql+psycopg://" URL works
+async_engine = create_async_engine(
     DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1),
     echo=False,
-    pool_pre_ping=True,
-    connect_args={"prepare_threshold": None},
+    pool_pre_ping=True,                         # Neon closes idle connections; test before use
+    connect_args={"prepare_threshold": None},   # Neon "-pooler" (PgBouncer) can't use prepared statements
 )
 
-SessionLocal = sessionmaker(
-    bind=engine,
-    class_=Session,
+AsyncSessionLocal = async_sessionmaker(
+    bind=async_engine,
+    class_=AsyncSession,
     autoflush=False,
-    expire_on_commit=False,
+    expire_on_commit=False,   # Crucial for async: reading fields after commit must not trigger hidden DB calls
 )
 
-# 4. Create tables if they don't exist
-def init_models():
-    Base.metadata.create_all(bind=engine)
 
-init_models()
-# 5. FastAPI dependency helper for sessions
-def get_db():
-    session = SessionLocal()
-    try:
+# Create tables if they don't exist (awaited once at app startup, in main.py lifespan)
+async def init_models():
+    async with async_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+
+# FastAPI dependency: one async session per request, closed automatically
+async def get_db():
+    async with AsyncSessionLocal() as session:
         yield session
-    finally:
-        session.close()
-        
-        
-        
-# # *********** Below Async Version code ******************
-# from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-# async_engine = create_async_engine(
-#     DATABASE_URL,
-#     echo=False,  # Set to True if you want to see raw SQL logs in your terminal
-# )
-
-
-# AsyncSessionLocal = async_sessionmaker(
-#     bind=async_engine,
-#     class_=AsyncSession,
-#     expire_on_commit=False  # Crucial for async: stops objects from expiring after commit
-# )
-
-# # Base = declarative_base()
-
-# # 4. Async function to create tables if they don't exist 
-# async def init_models():
-#     async with async_engine.begin() as conn:
-#         # This executes the table creation asynchronously
-#         await conn.run_sync(Base.metadata.create_all)
-
-# # 5. FastAPI Dependency helper for Async Sessions
-# async def get_async_db():
-#     async with AsyncSessionLocal() as session:
-#         try:
-#             yield session 
-#         finally:
-#             await session.close()
-            
-
-
-

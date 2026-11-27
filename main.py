@@ -4,6 +4,7 @@ import uuid
 import json
 import re, os
 from datetime import datetime, timezone
+from contextlib import asynccontextmanager
 
 
 from fastapi import FastAPI, Request, Depends, Header, HTTPException
@@ -14,11 +15,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from langchain_core.messages import HumanMessage, AIMessageChunk, ToolMessage
 
-from graph import complied_graph
+from graph import build_graph, pool
 
 
-from db_connect import get_db, table_fields_validation, table_structure_config
-from sqlalchemy.orm import Session
+from db_connect import (
+    get_db, init_models, async_engine, AsyncSessionLocal,
+    table_fields_validation, table_structure_config,
+)
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from dotenv import load_dotenv
 load_dotenv()
@@ -30,7 +34,18 @@ def require_token(Authorization: str = Header(default="")):
         raise HTTPException(status_code=401, detail="Unauthorized")
     
 
-app = FastAPI(dependencies=[Depends(require_token)])
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # ---- startup (runs once) ----
+    await init_models()                     # create bot_chat_logs if missing
+    app.state.graph = await build_graph()   # open pool, set up checkpointer, compile graph
+    yield
+    # ---- shutdown (runs once) ----
+    await pool.close()
+    await async_engine.dispose()
+
+
+app = FastAPI(lifespan=lifespan, dependencies=[Depends(require_token)])
 
 
 # app.add_middleware(
@@ -72,18 +87,20 @@ def pick_cited_sources(answer_text: str, retrieved_sources: list[dict]) -> list[
 
 
 @app.post("/AnswerGeneration")
-def answerGeneration(data: ChatState_for_data_validation, request: Request, db: Session = Depends(get_db)):
-    
+async def answerGeneration(data: ChatState_for_data_validation, request: Request):
+
+    graph = request.app.state.graph
+
     MSG_Obj = [
         HumanMessage(content = data.text)
     ]
-    
-    def token_generator():
+
+    async def token_generator():
         config = {"configurable": {"thread_id": data.thread_id}}
         complete_bot_answer = ""
         retrieved_sources = []
 
-        for chunk, metadata in complied_graph.stream(
+        async for chunk, metadata in graph.astream(
             {"messages": MSG_Obj},
             stream_mode="messages",
             config=config
@@ -118,19 +135,20 @@ def answerGeneration(data: ChatState_for_data_validation, request: Request, db: 
                     sources= final_sources
                 )
 
-            db.add(insert_new_recoard)
-            db.commit()
-            # print("✅ Full conversation saved asynchronously via SQLAlchemy!")
+            # Own session: the save happens after streaming, when a request-scoped session may already be closed
+            async with AsyncSessionLocal() as session:
+                session.add(insert_new_recoard)
+                await session.commit()
 
     return StreamingResponse(token_generator(), media_type="application/x-ndjson")
 
 
 @app.get("/get_all_threads")
-def get_all_threads(request: Request, db: Session = Depends(get_db)):
-    
+async def get_all_threads(request: Request, db: AsyncSession = Depends(get_db)):
+
     specific_thread_history = []
     sorted_unique_thread_ids = []
-    specific_thread_history_object = db.execute(select(table_structure_config))
+    specific_thread_history_object = await db.execute(select(table_structure_config))
     for i in specific_thread_history_object:
         
         specific_thread_history.append({
@@ -158,10 +176,10 @@ def get_all_threads(request: Request, db: Session = Depends(get_db)):
 
 
 @app.get("/get_single_thread_by_id/{id}")
-def get_single_thread_by_id(id: str, request: Request, db: Session = Depends(get_db)):
+async def get_single_thread_by_id(id: str, request: Request, db: AsyncSession = Depends(get_db)):
     # config = {"configurable":{"thread_id": id}}
     specific_thread_history = []
-    specific_thread_history_object = db.execute(select(table_structure_config).where(table_structure_config.thread_id == id))
+    specific_thread_history_object = await db.execute(select(table_structure_config).where(table_structure_config.thread_id == id))
     
     for i in specific_thread_history_object:
                

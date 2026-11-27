@@ -10,6 +10,5 @@ uvicorn
 fastapi
 langgraph-checkpoint-postgres
 psycopg[binary,pool]
-sqlalchemy
+sqlalchemy[asyncio]
 langgraph
-
